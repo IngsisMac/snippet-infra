@@ -89,13 +89,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ steps.env.outputs.ref }}
+          # On push, checkout uses the branch and SHA from the event.
+          ref: ${{ github.event_name != 'push' && steps.env.outputs.ref || '' }}
 
       - name: Detect changed stacks
         if: steps.env.outputs.stack == 'auto'
         id: changes
         uses: dorny/paths-filter@v3
         with:
+          base: ${{ github.ref }}
           filters: |
             data:
               - 'stacks/data.yml'
