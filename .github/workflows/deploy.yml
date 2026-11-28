@@ -5,6 +5,8 @@ on:
     branches:
       - dev
       - main
+    paths-ignore:
+      - '.github/workflows/deploy.yml'
   workflow_dispatch:
     inputs:
       environment:
@@ -22,28 +24,55 @@ on:
   repository_dispatch:
     types:
       - deploy-stack
+      - deploy-service
 
-# Los tres servicios pushean casi a la vez y cada uno avisa por su cuenta, asi que sin esto
-# arrancarian tres deploys en paralelo contra la misma VM, todos reconciliando el stack
-# entero. Una corrida por ambiente: si llega otra mientras hay una en vuelo, cancela la
-# vieja y gana la mas nueva. Dev y Prod siguen pudiendo desplegar a la vez entre si.
+# Los deploys completos se agrupan por ambiente. Las actualizaciones puntuales
+# se agrupan además por servicio para que dos servicios distintos no se cancelen.
 concurrency:
-  group: deploy-${{ github.event.client_payload.environment || inputs.environment || github.ref_name }}
+  group: >-
+    deploy-${{ github.event.client_payload.environment || inputs.environment || github.ref_name }}${{
+      github.event.action == 'deploy-service' && format('-{0}', github.event.client_payload.service) || ''
+    }}
   cancel-in-progress: true
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     steps:
       - name: Determine environment target
         id: env
+        env:
+          DISPATCH_ACTION: ${{ github.event.action }}
+          DISPATCH_ENVIRONMENT: ${{ github.event.client_payload.environment }}
+          DISPATCH_SERVICE: ${{ github.event.client_payload.service }}
+          DISPATCH_TAG: ${{ github.event.client_payload.tag }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          if [ "$DISPATCH_ACTION" = "deploy-service" ]; then
+            case "$DISPATCH_ENVIRONMENT" in
+              dev|prod) ;;
+              *) echo "::error::Invalid deploy environment"; exit 1 ;;
+            esac
+            case "$DISPATCH_SERVICE" in
+              snippet-service|snippet-permission-service|snippet-runner-service|snippet-asset-service|snippet-ui) ;;
+              *) echo "::error::Invalid deploy service"; exit 1 ;;
+            esac
+            case "$DISPATCH_TAG" in
+              dev|latest|prod) ;;
+              *) [[ "$DISPATCH_TAG" =~ ^sha-[0-9a-f]{7,40}$ ]] ||
+                 { echo "::error::Invalid image tag"; exit 1; } ;;
+            esac
+            TARGET="$DISPATCH_ENVIRONMENT"
+            TAG="$DISPATCH_TAG"
+            echo "service=$DISPATCH_SERVICE" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             TARGET="${{ inputs.environment }}"
             TAG="${{ inputs.tag || 'latest' }}"
           elif [ "${{ github.event_name }}" = "repository_dispatch" ]; then
-            TARGET="${{ github.event.client_payload.environment || 'dev' }}"
-            TAG="${{ github.event.client_payload.tag }}"
+            TARGET="${DISPATCH_ENVIRONMENT:-dev}"
+            TAG="$DISPATCH_TAG"
             if [ -z "$TAG" ]; then
               if [ "$TARGET" = "prod" ]; then TAG="latest"; else TAG="dev"; fi
             fi
@@ -140,7 +169,27 @@ jobs:
             exit 1
           fi
 
+      - name: Log in to GHCR for service updates
+        if: steps.env.outputs.service != ''
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Update service in Swarm
+        if: steps.env.outputs.service != ''
+        env:
+          DOCKER_HOST: ssh://azureuser@${{ steps.env.outputs.host }}
+          STACK: ${{ steps.env.outputs.target == 'prod' && 'snippet' || 'snippet-apps' }}
+          SERVICE: ${{ steps.env.outputs.service }}
+          TAG: ${{ steps.env.outputs.tag }}
+        run: |
+          docker service update --detach=false --with-registry-auth \
+            --image "ghcr.io/ingsismac/${SERVICE}:${TAG}" "${STACK}_${SERVICE}"
+
       - name: Validate Auth0 configuration
+        if: steps.env.outputs.service == ''
         env:
           AUTH0_ISSUER_URI: ${{ secrets.AUTH0_ISSUER_URI }}
           AUTH0_AUDIENCE: ${{ secrets.AUTH0_AUDIENCE }}
@@ -157,12 +206,14 @@ jobs:
           exit $fail
 
       - name: Copy stack manifest & configs to VM
+        if: steps.env.outputs.service == ''
         run: |
           ssh azureuser@${{ steps.env.outputs.host }} "mkdir -p /home/azureuser/deploy/nginx"
           scp docker-stack.yml azureuser@${{ steps.env.outputs.host }}:/home/azureuser/deploy/
           scp nginx/nginx.conf nginx/nginx.ssl.conf azureuser@${{ steps.env.outputs.host }}:/home/azureuser/deploy/nginx/
 
       - name: Deploy to Docker Swarm via SSH
+        if: steps.env.outputs.service == ''
         env:
           AUTH0_ISSUER_URI: ${{ secrets.AUTH0_ISSUER_URI }}
           AUTH0_AUDIENCE: ${{ secrets.AUTH0_AUDIENCE }}
