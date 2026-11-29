@@ -125,8 +125,20 @@ networks:
     driver: overlay
     internal: true
 
+# Volúmenes externos con el nombre que les dio el stack original `snippet`. Swarm prefija los
+# volúmenes con el nombre del stack, así que sin `name:` este stack crearía `snippet-data_*` vacíos
+# y dejaría los datos sin usar. Al ser externos, `docker stack rm` nunca los borra y, si faltan,
+# el deploy falla en lugar de arrancar con bases vacías. Mismo nombre en Dev y en Prod (ADR-0019).
 volumes:
   snippets_pgdata:
+    external: true
+    name: snippet_snippets_pgdata
   permissions_pgdata:
+    external: true
+    name: snippet_permissions_pgdata
   redis_data:
+    external: true
+    name: snippet_redis_data
   azurite_data:
+    external: true
+    name: snippet_azurite_data
