@@ -156,7 +156,7 @@ services:
       - redis-net
 
   azurite:
-    image: mcr.microsoft.com/azure-storage/azurite:latest
+    image: mcr.microsoft.com/azure-storage/azurite:3.38.0
     container_name: snippet-azurite
     ports:
       - "10000:10000"
@@ -198,7 +198,7 @@ services:
       - edge-net
 
   gateway:
-    image: nginx:alpine
+    image: nginx:1.27-alpine
     container_name: snippet-gateway
     ports:
       - "8080:80"
