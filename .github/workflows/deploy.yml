@@ -35,8 +35,8 @@ on:
       - deploy-service
 
 concurrency:
-  group: deploy-${{ github.event.client_payload.environment || inputs.environment || github.ref_name }}
-  cancel-in-progress: true
+  group: deploy-${{ github.event.client_payload.environment || inputs.environment || (github.ref_name == 'main' && 'prod' || 'dev') }}-${{ github.event.client_payload.service || 'stack' }}
+  cancel-in-progress: false
 
 jobs:
   deploy:
