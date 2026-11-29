@@ -190,12 +190,9 @@ services:
       - asset-storage-net
 
   snippet-ui:
-    build:
-      context: ../snippet-ui
-      args:
-        VITE_AUTH0_DOMAIN: ${VITE_AUTH0_DOMAIN:-dev-o02i7bmya113pn5u.us.auth0.com}
-        VITE_AUTH0_CLIENT_ID: ${VITE_AUTH0_CLIENT_ID:-ucXYWKDkLUEd32VY21MxKMBoyqbpH9bT}
-        VITE_AUTH0_AUDIENCE: ${VITE_AUTH0_AUDIENCE:-https://snippet-searcher.ingsis/}
+    build: ../snippet-ui
+    volumes:
+      - ./ui-config/dev.json:/usr/share/nginx/html/auth-config.json:ro
     container_name: snippet-ui
     networks:
       - edge-net

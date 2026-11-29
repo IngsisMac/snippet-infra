@@ -55,6 +55,26 @@ graph TD
 - Docker Engine (versión 24+) y Docker Compose (`docker compose` v2).
 - Java 21 & Gradle (para compilar los microservicios backend Spring Boot).
 
+## Configuración pública del login de la UI
+
+En `ui-config/dev.json` y `ui-config/prod.json` defino el dominio de Auth0, el client ID de la SPA y la audiencia de la API. Inicialicé ambos archivos con la configuración pública que tenía el Dockerfile. Antes del primer deploy compruebo que coincidan con la SPA registrada para cada ambiente. Compose monta el archivo de Dev. El deploy modular monta el del ambiente como Docker config y usa el hash del archivo para actualizarlo cuando cambia. Al usar el manifiesto anterior `docker-stack.yml` a mano, selecciono el ambiente con `UI_AUTH_ENV` y doy un nombre nuevo a `UI_AUTH_CONFIG_ID` cuando cambia el contenido.
+
+## Secrets de los stacks de Swarm
+
+Antes del primer deploy modular de cada ambiente, cargo los cinco secrets con un contexto Docker conectado al manager correspondiente. Uso los valores de ese ambiente. Para PostgreSQL uso la contraseña del rol existente si el volumen ya está inicializado.
+
+| Nombre en Swarm | Contenido |
+|---|---|
+| `postgres_password` | Contraseña de PostgreSQL, sin salto de línea final |
+| `auth0_m2m_client_id` | Identificador del cliente M2M, sin salto de línea final |
+| `auth0_m2m_client_secret` | Secreto del cliente M2M, sin salto de línea final |
+| `newrelic_yml` | Archivo YAML del agente Java con `common.license_key` |
+| `newrelic_infra_yml` | Archivo YAML del agente de infraestructura con `license_key` en la raíz |
+
+Con `docker --context <contexto> secret ls --format '{{.Name}}'` compruebo los nombres. Para cada uno que falta, uso `docker --context <contexto> secret create <nombre> -` y suministro el contenido por entrada estándar desde una fuente protegida. Los manifiestos de `stacks/` declaran estos secrets como externos y los montan en los servicios que los necesitan.
+
+Para rotar un valor creo un secret con nombre versionado, cambio su referencia en todos los servicios que lo consumen y conservo la ruta de montaje. Coordino el cambio con el proveedor de la credencial y retiro el secret anterior después de verificar el despliegue. En PostgreSQL también actualizo la contraseña del rol en las bases ya inicializadas.
+
 ## Pasos para Ejecución Local
 
 ### 1. Compilar los JARs de los microservicios backend

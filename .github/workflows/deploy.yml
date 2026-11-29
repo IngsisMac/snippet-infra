@@ -26,7 +26,7 @@ on:
           - data
           - all
       tag:
-        description: 'Image tag to deploy (sha-... or latest/dev)'
+        description: 'Image tag override (blank preserves existing app images)'
         required: false
         default: ''
   repository_dispatch:
@@ -35,65 +35,46 @@ on:
       - deploy-service
 
 concurrency:
-  group: deploy-${{ github.event.client_payload.environment || inputs.environment || (github.ref_name == 'main' && 'prod' || 'dev') }}-${{ github.event.client_payload.service || 'stack' }}
+  group: >-
+    deploy-${{ (github.event_name == 'push' && github.ref_name == 'main' ||
+      inputs.environment == 'prod' || github.event.client_payload.environment == 'prod') && 'prod' || 'dev' }}
+  queue: max
   cancel-in-progress: false
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    env:
+      TARGET: ${{ inputs.environment || github.event.client_payload.environment || (github.event_name == 'push' && github.ref_name == 'main' && 'prod') || 'dev' }}
+      STACK: ${{ (github.event_name == 'push' && 'auto') || inputs.stack || (github.event.action == 'deploy-stack' && github.event.client_payload.stack) || 'apps' }}
+      SERVICE: ${{ github.event.action == 'deploy-service' && github.event.client_payload.service || '' }}
+      REQUESTED_TAG: ${{ inputs.tag || github.event.client_payload.tag }}
+      AZURE_ENABLED: ${{ secrets.AZURE_CREDENTIALS != '' }}
     steps:
-      - name: Determine target environment
-        id: env
+      - name: Validate deployment request
+        env:
+          SERVICE_DEPLOY: ${{ github.event.action == 'deploy-service' }}
+          HAS_ENVIRONMENT: ${{ github.event.client_payload.environment != '' && github.event.client_payload.environment != null }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TARGET="${{ inputs.environment }}"
-            TAG="${{ inputs.tag }}"
-            STACK="${{ inputs.stack }}"
-          elif [ "${{ github.event_name }}" = "repository_dispatch" ]; then
-            TARGET="${{ github.event.client_payload.environment || 'dev' }}"
-            TAG="${{ github.event.client_payload.tag }}"
-            SERVICE="${{ github.event.client_payload.service }}"
-            STACK="${{ github.event.client_payload.stack || 'apps' }}"
-          elif [ "${{ github.ref_name }}" = "main" ]; then
-            TARGET="prod"
-            TAG="latest"
-            STACK="auto"
-          else
-            TARGET="dev"
-            TAG="dev"
-            STACK="auto"
+          [[ "$TARGET" =~ ^(dev|prod)$ && "$STACK" =~ ^(apps|gateway|data|all|auto)$ ]]
+          if [[ "$SERVICE_DEPLOY" == true ]]; then
+            [[ "$HAS_ENVIRONMENT" == true ]]
+            [[ "$SERVICE" =~ ^snippet-(service|permission-service|runner-service|asset-service|ui)$ ]]
+            [[ "$REQUESTED_TAG" =~ ^(dev|prod|latest|sha-[0-9a-f]{7,40})$ ]]
           fi
-
-          if [ -z "$TAG" ]; then
-            if [ "$TARGET" = "prod" ]; then TAG="latest"; else TAG="dev"; fi
-          fi
-
-          echo "target=$TARGET" >> "$GITHUB_OUTPUT"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "service=$SERVICE" >> "$GITHUB_OUTPUT"
-          echo "stack=$STACK" >> "$GITHUB_OUTPUT"
-          echo "azure=${{ secrets.AZURE_CREDENTIALS != '' }}" >> "$GITHUB_OUTPUT"
-
-          if [ "$TARGET" = "prod" ]; then
-            echo "host=${{ secrets.VM_PROD_HOST }}" >> "$GITHUB_OUTPUT"
-            echo "vm_name=${{ secrets.AZURE_VM_PROD_NAME || 'vm-prod-ingsis' }}" >> "$GITHUB_OUTPUT"
-            echo "ref=main" >> "$GITHUB_OUTPUT"
-            echo "nr_suffix=prod" >> "$GITHUB_OUTPUT"
-          else
-            echo "host=${{ secrets.VM_DEV_HOST }}" >> "$GITHUB_OUTPUT"
-            echo "vm_name=${{ secrets.AZURE_VM_DEV_NAME || 'vm-dev-ingsis' }}" >> "$GITHUB_OUTPUT"
-            echo "ref=dev" >> "$GITHUB_OUTPUT"
-            echo "nr_suffix=dev" >> "$GITHUB_OUTPUT"
-          fi
+          [[ -z "$REQUESTED_TAG" || "$REQUESTED_TAG" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]]
 
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           # On push, checkout uses the branch and SHA from the event.
-          ref: ${{ github.event_name != 'push' && steps.env.outputs.ref || '' }}
+          ref: ${{ github.event_name != 'push' && (env.TARGET == 'prod' && 'main' || 'dev') || '' }}
 
       - name: Detect changed stacks
-        if: steps.env.outputs.stack == 'auto'
+        if: env.STACK == 'auto'
         id: changes
         uses: dorny/paths-filter@v3
         with:
@@ -106,28 +87,29 @@ jobs:
               - 'nginx/**'
             apps:
               - 'stacks/apps.yml'
+              - 'ui-config/${{ env.TARGET }}.json'
 
       - name: Azure Login
-        if: steps.env.outputs.azure == 'true'
+        if: env.AZURE_ENABLED == 'true'
         uses: azure/login@v2
         with:
           creds: ${{ secrets.AZURE_CREDENTIALS }}
 
       - name: Start Azure VM
-        if: steps.env.outputs.azure == 'true'
+        if: env.AZURE_ENABLED == 'true'
         env:
           AZURE_RESOURCE_GROUP: ${{ secrets.AZURE_RESOURCE_GROUP || 'rg-ingsis' }}
-          VM_NAME: ${{ steps.env.outputs.vm_name }}
+          VM_NAME: ${{ secrets[format('AZURE_VM_{0}_NAME', env.TARGET)] || format('vm-{0}-ingsis', env.TARGET) }}
         run: az vm start --resource-group "$AZURE_RESOURCE_GROUP" --name "$VM_NAME"
 
       - name: Setup SSH Agent for Docker Context
         uses: webfactory/ssh-agent@v0.9.0
         with:
-          ssh-private-key: ${{ (steps.env.outputs.target == 'prod' && secrets.SSH_PRIVATE_KEY_PROD) || secrets.SSH_PRIVATE_KEY_DEV || secrets.SSH_PRIVATE_KEY }}
+          ssh-private-key: ${{ (env.TARGET == 'prod' && secrets.SSH_PRIVATE_KEY_PROD) || secrets.SSH_PRIVATE_KEY_DEV || secrets.SSH_PRIVATE_KEY }}
 
       - name: Trust VM host key
         env:
-          VM_HOST: ${{ steps.env.outputs.host }}
+          VM_HOST: ${{ secrets[format('VM_{0}_HOST', env.TARGET)] }}
         run: |
           mkdir -p ~/.ssh
           for i in {1..12}; do
@@ -142,45 +124,69 @@ jobs:
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Update single service (granular deploy)
-        if: steps.env.outputs.service != ''
+        if: env.SERVICE != ''
         env:
-          DOCKER_HOST: ssh://azureuser@${{ steps.env.outputs.host }}
-          SERVICE: ${{ steps.env.outputs.service }}
-          TAG: ${{ steps.env.outputs.tag }}
-        run: |
-          docker service update \
-            --image "ghcr.io/ingsismac/${SERVICE}:${TAG}" \
-            --with-registry-auth \
-            "snippet-apps_${SERVICE}"
+          DOCKER_HOST: &swarm_host ssh://azureuser@${{ secrets[format('VM_{0}_HOST', env.TARGET)] }}
+          TAG: &image_tag ${{ env.REQUESTED_TAG || (env.TARGET == 'prod' && 'latest' || 'dev') }}
+        run: >-
+          docker service update
+          --image "ghcr.io/ingsismac/${SERVICE}:${TAG}"
+          --with-registry-auth --detach=false
+          "snippet-apps_${SERVICE}"
 
       - name: Deploy data stack
-        if: steps.env.outputs.service == '' && (steps.env.outputs.stack == 'all' || steps.env.outputs.stack == 'data' || steps.changes.outputs.data == 'true')
+        if: env.SERVICE == '' && (env.STACK == 'all' || env.STACK == 'data' || steps.changes.outputs.data == 'true')
         env:
-          DOCKER_HOST: ssh://azureuser@${{ steps.env.outputs.host }}
-          HOSTNAME: ${{ steps.env.outputs.vm_name }}
-        run: docker stack deploy -c stacks/data.yml snippet-data --with-registry-auth
+          DOCKER_HOST: *swarm_host
+          HOSTNAME: ${{ secrets[format('AZURE_VM_{0}_NAME', env.TARGET)] || format('vm-{0}-ingsis', env.TARGET) }}
+        run: docker stack deploy -c stacks/data.yml snippet-data --with-registry-auth --detach=false
 
       - name: Deploy gateway stack
-        if: steps.env.outputs.service == '' && (steps.env.outputs.stack == 'all' || steps.env.outputs.stack == 'gateway' || steps.changes.outputs.gateway == 'true')
+        if: env.SERVICE == '' && (env.STACK == 'all' || env.STACK == 'gateway' || steps.changes.outputs.gateway == 'true')
         env:
-          DOCKER_HOST: ssh://azureuser@${{ steps.env.outputs.host }}
-          TAG: ${{ steps.env.outputs.tag }}
+          DOCKER_HOST: *swarm_host
+          TAG: *image_tag
         run: |
           NGINX_CONF_HASH=$(sha256sum nginx/nginx.ssl.conf | cut -c1-8)
           export NGINX_CONF_VERSION="${TAG}_${NGINX_CONF_HASH}"
-          docker stack deploy -c stacks/gateway.yml snippet-gateway --with-registry-auth
+          docker stack deploy -c stacks/gateway.yml snippet-gateway --with-registry-auth --detach=false
 
       - name: Deploy apps stack
-        if: steps.env.outputs.service == '' && (steps.env.outputs.stack == 'all' || steps.env.outputs.stack == 'apps' || steps.changes.outputs.apps == 'true')
+        if: env.SERVICE == '' && (env.STACK == 'all' || env.STACK == 'apps' || steps.changes.outputs.apps == 'true')
         env:
-          DOCKER_HOST: ssh://azureuser@${{ steps.env.outputs.host }}
-          TAG: ${{ steps.env.outputs.tag }}
+          DOCKER_HOST: *swarm_host
+          TAG: *image_tag
           AUTH0_ISSUER_URI: ${{ secrets.AUTH0_ISSUER_URI }}
           AUTH0_AUDIENCE: ${{ secrets.AUTH0_AUDIENCE }}
           AUTH0_M2M_ENABLED: ${{ secrets.AUTH0_M2M_ENABLED }}
           NEW_RELIC_AGENT_ENABLED: ${{ secrets.NEW_RELIC_AGENT_ENABLED || 'true' }}
-          NEW_RELIC_ENV_SUFFIX: ${{ steps.env.outputs.nr_suffix }}
-        run: docker stack deploy -c stacks/apps.yml snippet-apps --with-registry-auth
+          UI_AUTH_ENV: ${{ env.TARGET }}
+          UI_AUTH_CONFIG_ID: ${{ hashFiles(format('ui-config/{0}.json', env.TARGET)) }}
+          NEW_RELIC_ENV_SUFFIX: ${{ env.TARGET }}
+        run: |
+          deploy=(docker stack deploy --with-registry-auth --detach=false -c stacks/apps.yml)
+          if [[ -n "$REQUESTED_TAG" ]]; then
+            "${deploy[@]}" --resolve-image always snippet-apps
+            exit
+          fi
+
+          # Keep each published SHA when only the stack configuration changes.
+          ids=$(docker service ls --filter label=com.docker.stack.namespace=snippet-apps --quiet)
+          if [[ -n "$ids" ]]; then
+            mapfile -t services <<< "$ids"
+            overrides="$RUNNER_TEMP/apps-images.yml"
+            images=$(docker service inspect --format '{{.Spec.Name}} {{.Spec.TaskTemplate.ContainerSpec.Image}} {{index .Spec.Labels "com.docker.stack.image"}}' "${services[@]}")
+            entries=$(while read -r name image previous; do
+              [[ "$name" =~ ^snippet-apps_(snippet-(service|permission-service|runner-service|asset-service|ui))$ ]] || continue
+              if [[ "$image" != *@* ]]; then image=${previous:?Missing stack image for $name}; fi
+              printf '  %s: {image: "%s"}\n' "${name#snippet-apps_}" "$image"
+            done <<< "$images")
+            if [[ -n "$entries" ]]; then
+              printf 'version: "3.8"\nservices:\n%s\n' "$entries" > "$overrides"
+              deploy+=(-c "$overrides")
+            fi
+          fi
+          "${deploy[@]}" --resolve-image changed snippet-apps

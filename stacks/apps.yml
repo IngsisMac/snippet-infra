@@ -173,6 +173,9 @@ services:
 
   snippet-ui:
     image: ghcr.io/ingsismac/snippet-ui:${TAG:-latest}
+    configs:
+      - source: ui_auth
+        target: /usr/share/nginx/html/auth-config.json
     networks:
       - edge-net
     deploy:
@@ -182,6 +185,11 @@ services:
       resources:
         limits:
           memory: 64M
+
+configs:
+  ui_auth:
+    name: ${UI_AUTH_CONFIG_ID:-snippet_ui_auth_v1}
+    file: ../ui-config/${UI_AUTH_ENV:-dev}.json
 
 secrets:
   postgres_password:

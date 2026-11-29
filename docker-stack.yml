@@ -237,6 +237,9 @@ services:
 
   snippet-ui:
     image: ghcr.io/ingsismac/snippet-ui:${TAG:-latest}
+    configs:
+      - source: ui_auth
+        target: /usr/share/nginx/html/auth-config.json
     networks:
       - edge-net
     deploy:
@@ -289,6 +292,9 @@ services:
           memory: 192M
 
 configs:
+  ui_auth:
+    name: ${UI_AUTH_CONFIG_ID:-snippet_ui_auth_v1}
+    file: ./ui-config/${UI_AUTH_ENV:-prod}.json
   nginx_ssl_conf:
     name: nginx_ssl_conf_${NGINX_CONF_VERSION:-v2}
     file: ./nginx/nginx.ssl.conf
