@@ -57,7 +57,7 @@ graph TD
 
 ## Configuración pública del login de la UI
 
-En `ui-config/dev.json` y `ui-config/prod.json` defino el dominio de Auth0, el client ID de la SPA y la audiencia de la API. Inicialicé ambos archivos con la configuración pública que tenía el Dockerfile. Antes del primer deploy compruebo que coincidan con la SPA registrada para cada ambiente. Compose monta el archivo de Dev. El deploy modular monta el del ambiente como Docker config y usa el hash del archivo para actualizarlo cuando cambia. Al usar el manifiesto anterior `docker-stack.yml` a mano, selecciono el ambiente con `UI_AUTH_ENV` y doy un nombre nuevo a `UI_AUTH_CONFIG_ID` cuando cambia el contenido.
+En `ui-config/dev.json` y `ui-config/prod.json` defino el dominio de Auth0, el client ID de la SPA y la audiencia de la API. Inicialicé ambos archivos con la configuración pública que tenía el Dockerfile. Antes del primer deploy compruebo que coincidan con la SPA registrada para cada ambiente. Compose monta el archivo de Dev. El deploy modular monta el del ambiente como Docker config y usa el hash del archivo para actualizarlo cuando cambia.
 
 ## Secrets de los stacks de Swarm
 
