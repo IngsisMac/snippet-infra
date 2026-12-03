@@ -3,10 +3,12 @@ version: "3.8"
 # Stack de aplicaciones (microservicios Spring Boot + frontend React).
 # Consume credenciales vía Docker Swarm secrets (sin variables sensibles en claro) y permite
 # actualizar un servicio puntual con `docker service update` sin redesplegar el resto.
+# La imagen exacta de cada servicio la decide `deploy.yml` y llega en `<SERVICIO>_IMAGE`:
+# el digest que ya corre, o el tag del ambiente si el servicio es nuevo o se pidió un tag.
 
 services:
   snippet-service:
-    image: ghcr.io/ingsismac/snippet-service:${TAG:-latest}
+    image: ${SNIPPET_SERVICE_IMAGE:?}
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://snippets-db:5432/snippets_db
       SPRING_DATASOURCE_USERNAME: postgres
@@ -58,7 +60,7 @@ services:
           memory: 768M
 
   snippet-permission-service:
-    image: ghcr.io/ingsismac/snippet-permission-service:${TAG:-latest}
+    image: ${SNIPPET_PERMISSION_SERVICE_IMAGE:?}
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://permissions-db:5432/permissions_db
       SPRING_DATASOURCE_USERNAME: postgres
@@ -100,7 +102,7 @@ services:
           memory: 768M
 
   snippet-runner-service:
-    image: ghcr.io/ingsismac/snippet-runner-service:${TAG:-latest}
+    image: ${SNIPPET_RUNNER_SERVICE_IMAGE:?}
     environment:
       RUNNER_COMPUTE_TIMEOUT: ${RUNNER_COMPUTE_TIMEOUT:-10s}
       RUNNER_INPUT_TIMEOUT: ${RUNNER_INPUT_TIMEOUT:-60s}
@@ -139,7 +141,7 @@ services:
           memory: 768M
 
   snippet-asset-service:
-    image: ghcr.io/ingsismac/snippet-asset-service:${TAG:-latest}
+    image: ${SNIPPET_ASSET_SERVICE_IMAGE:?}
     environment:
       AZURE_HOST: "http://azurite"
       SERVER_PORT: 8083
@@ -172,7 +174,7 @@ services:
           memory: 768M
 
   snippet-ui:
-    image: ghcr.io/ingsismac/snippet-ui:${TAG:-latest}
+    image: ${SNIPPET_UI_IMAGE:?}
     configs:
       - source: ui_auth
         target: /usr/share/nginx/html/auth-config.json
