@@ -159,34 +159,29 @@ jobs:
         env:
           DOCKER_HOST: *swarm_host
           TAG: *image_tag
-          AUTH0_ISSUER_URI: ${{ secrets.AUTH0_ISSUER_URI }}
-          AUTH0_AUDIENCE: ${{ secrets.AUTH0_AUDIENCE }}
-          AUTH0_M2M_ENABLED: ${{ secrets.AUTH0_M2M_ENABLED }}
-          NEW_RELIC_AGENT_ENABLED: ${{ secrets.NEW_RELIC_AGENT_ENABLED || 'true' }}
+          AUTH0_ISSUER_URI: ${{ vars.AUTH0_ISSUER_URI }}
+          AUTH0_AUDIENCE: ${{ vars.AUTH0_AUDIENCE }}
+          AUTH0_M2M_ENABLED: ${{ vars.AUTH0_M2M_ENABLED }}
+          NEW_RELIC_AGENT_ENABLED: ${{ vars.NEW_RELIC_AGENT_ENABLED || 'true' }}
           UI_AUTH_ENV: ${{ env.TARGET }}
           UI_AUTH_CONFIG_ID: ${{ hashFiles(format('ui-config/{0}.json', env.TARGET)) }}
           NEW_RELIC_ENV_SUFFIX: ${{ env.TARGET }}
         run: |
-          deploy=(docker stack deploy --with-registry-auth --detach=false -c stacks/apps.yml)
-          if [[ -n "$REQUESTED_TAG" ]]; then
-            "${deploy[@]}" --resolve-image always snippet-apps
-            exit
-          fi
-
-          # Keep each published SHA when only the stack configuration changes.
-          ids=$(docker service ls --filter label=com.docker.stack.namespace=snippet-apps --quiet)
-          if [[ -n "$ids" ]]; then
-            mapfile -t services <<< "$ids"
-            overrides="$RUNNER_TEMP/apps-images.yml"
-            images=$(docker service inspect --format '{{.Spec.Name}} {{.Spec.TaskTemplate.ContainerSpec.Image}} {{index .Spec.Labels "com.docker.stack.image"}}' "${services[@]}")
-            entries=$(while read -r name image previous; do
-              [[ "$name" =~ ^snippet-apps_(snippet-(service|permission-service|runner-service|asset-service|ui))$ ]] || continue
-              if [[ "$image" != *@* ]]; then image=${previous:?Missing stack image for $name}; fi
-              printf '  %s: {image: "%s"}\n' "${name#snippet-apps_}" "$image"
-            done <<< "$images")
-            if [[ -n "$entries" ]]; then
-              printf 'version: "3.8"\nservices:\n%s\n' "$entries" > "$overrides"
-              deploy+=(-c "$overrides")
+          # apps.yml takes each image from <SERVICE>_IMAGE. A service that already runs
+          # keeps its exact image (digest); a new one, or a deploy with an explicit tag,
+          # takes ghcr.io/ingsismac/<service>:<TAG>.
+          for service in snippet-service snippet-permission-service snippet-runner-service snippet-asset-service snippet-ui; do
+            image=""
+            if [[ -z "$REQUESTED_TAG" ]]; then
+              image=$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' "snippet-apps_$service" 2>/dev/null || true)
             fi
-          fi
-          "${deploy[@]}" --resolve-image changed snippet-apps
+            variable="${service//-/_}"
+            variable="${variable^^}_IMAGE=${image:-ghcr.io/ingsismac/$service:$TAG}"
+            echo "$variable"
+            export "$variable"
+          done
+
+          resolve=changed
+          if [[ -n "$REQUESTED_TAG" ]]; then resolve=always; fi
+          docker stack deploy --with-registry-auth --detach=false --resolve-image "$resolve" \
+            -c stacks/apps.yml snippet-apps
